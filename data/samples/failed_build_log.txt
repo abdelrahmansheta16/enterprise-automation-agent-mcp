@@ -1,0 +1,12 @@
+[2024-01-15 10:00:00] Starting build build-1234
+[2024-01-15 10:00:05] Step: checkout - OK
+[2024-01-15 10:01:07] Step: install_deps - OK (62s)
+[2024-01-15 10:01:22] Step: lint - OK (15s)
+[2024-01-15 10:01:22] Step: unit_tests - RUNNING
+[2024-01-15 10:02:15] FAIL: test_payment_retry_on_connection_error (tests/test_payment.py:78)
+    AssertionError: Expected PaymentError to be raised after 3 retries, but ConnectionError was propagated
+[2024-01-15 10:02:45] FAIL: test_payment_idempotency (tests/test_payment.py:95)
+    AssertionError: Payment processed twice for same idempotency key
+[2024-01-15 10:03:22] Step: unit_tests - FAILED (120s)
+  2 tests failed, 45 passed, 0 skipped
+[2024-01-15 10:03:22] Build FAILED

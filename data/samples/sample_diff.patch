@@ -1,0 +1,20 @@
+diff --git a/src/payment/retry.py b/src/payment/retry.py
+index 1a2b3c4..5d6e7f8 100644
+--- a/src/payment/retry.py
++++ b/src/payment/retry.py
+@@ -8,11 +8,11 @@ from typing import Callable, TypeVar
+ T = TypeVar("T")
+
+
+-def retry_with_backoff(func: Callable[..., T], max_retries: int = 3, base_delay: float = 1.0) -> T:
++def retry_with_backoff(func: Callable[..., T], max_retries: int = 1, base_delay: float = 0.5) -> T:
+     """Retry a function with exponential backoff."""
+     for attempt in range(max_retries):
+         try:
+             return func()
+         except Exception as e:
+-            if attempt == max_retries - 1:
++            if attempt >= max_retries - 1:
+                 raise
+             delay = base_delay * (2 ** attempt)
+             time.sleep(delay)

@@ -1,0 +1,23 @@
+name: CI/CD Pipeline
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install deps
+        run: pip install -r requirements.txt
+      - name: Lint
+        run: ruff check src/
+      - name: Unit Tests
+        run: pytest tests/ -v --tb=short
+      - name: Integration Tests
+        run: pytest tests/integration/ -v
+      - name: Deploy
+        if: github.ref == 'refs/heads/main'
+        run: ./scripts/deploy.sh
