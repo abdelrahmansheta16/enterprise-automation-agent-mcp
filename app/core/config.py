@@ -25,6 +25,10 @@ class AppConfig(BaseModel):
 
     # MCP
     mcp_server_timeout: int = get_env_int("MCP_SERVER_TIMEOUT", 30)
+    github_token: str = get_env("GITHUB_TOKEN", "")
+    github_default_repo: str = get_env("GITHUB_DEFAULT_REPO", "")
+    slack_bot_token: str = get_env("SLACK_BOT_TOKEN", "")
+    wiki_repo: str = get_env("WIKI_REPO", "")
 
     # Policy
     auto_approve_low_risk: bool = get_env_bool("AUTO_APPROVE_LOW_RISK", False)

@@ -1,7 +1,11 @@
 """Tests for MCP client manager and tool registry."""
 
+import asyncio
+from unittest.mock import AsyncMock, MagicMock
+
 import pytest
 
+from app.mcp.client import MCPClientManager
 from app.mcp.registry import ToolRegistry
 from app.mcp.tool_executor import InstrumentedToolExecutor
 
@@ -103,3 +107,33 @@ async def test_executor_clear_log(mock_mcp_client):
     assert len(executor.get_execution_log()) == 1
     executor.clear_log()
     assert len(executor.get_execution_log()) == 0
+
+
+# --- MCPClientManager timeout tests ---
+
+
+@pytest.mark.asyncio
+async def test_execute_tool_timeout():
+    """Tool execution should raise TimeoutError when server hangs."""
+    client = MCPClientManager(tool_timeout=0.1)
+
+    # Simulate a connected server with a slow tool
+    mock_session = MagicMock()
+
+    async def slow_call(*args, **kwargs):
+        await asyncio.sleep(5)
+
+    mock_session.call_tool = AsyncMock(side_effect=slow_call)
+    client._sessions["test_server"] = mock_session
+    client._tools["slow_tool"] = {"server_name": "test_server", "schema": {}}
+
+    with pytest.raises(TimeoutError, match="timed out"):
+        await client.execute_tool("slow_tool", {})
+
+
+@pytest.mark.asyncio
+async def test_execute_tool_not_found():
+    """Should raise ValueError for unknown tools."""
+    client = MCPClientManager()
+    with pytest.raises(ValueError, match="not found"):
+        await client.execute_tool("nonexistent_tool", {})

@@ -7,6 +7,8 @@ import logging
 
 from langchain_core.messages import AIMessage
 
+from app.graph.utils import extract_json
+
 logger = logging.getLogger(__name__)
 
 
@@ -61,15 +63,8 @@ Respond in JSON format:
     response = await llm.ainvoke(prompt)
     response_text = response.content if hasattr(response, "content") else str(response)
 
-    try:
-        json_start = response_text.find("{")
-        json_end = response_text.rfind("}") + 1
-        if json_start >= 0 and json_end > json_start:
-            analysis = json.loads(response_text[json_start:json_end])
-        else:
-            analysis = {"analysis": response_text[:300], "code_changes_related": False}
-    except json.JSONDecodeError:
-        analysis = {"analysis": response_text[:300], "code_changes_related": False}
+    fallback = {"analysis": response_text[:300] if response_text else "Unable to parse", "code_changes_related": False}
+    analysis = extract_json(response_text, fallback)
 
     evidence = [
         {

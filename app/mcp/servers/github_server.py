@@ -1,120 +1,35 @@
-"""Mock GitHub MCP Server - simulates GitHub API for CI/CD investigation."""
+"""GitHub MCP Server - connects to real GitHub REST API."""
 
+import asyncio
 import json
-from datetime import datetime, timedelta, timezone
+import logging
+import os
 
+import httpx
 from mcp.server import Server
 from mcp.server.stdio import stdio_server
 from mcp.types import TextContent, Tool
 
-server = Server("github-mock")
+from _http_utils import api_get, format_error
 
-MOCK_COMMITS = [
-    {
-        "sha": "a1b2c3d4",
-        "message": "feat: add retry logic to payment service",
-        "author": "alice@example.com",
-        "date": (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat(),
-        "files_changed": [
-            "src/services/payment.py",
-            "src/utils/retry.py",
-            "tests/test_payment.py",
-        ],
-    },
-    {
-        "sha": "e5f6g7h8",
-        "message": "fix: update database connection pool settings",
-        "author": "bob@example.com",
-        "date": (datetime.now(timezone.utc) - timedelta(hours=5)).isoformat(),
-        "files_changed": ["src/config/database.py", "docker-compose.yml"],
-    },
-    {
-        "sha": "i9j0k1l2",
-        "message": "chore: bump numpy from 1.24 to 1.26",
-        "author": "dependabot@github.com",
-        "date": (datetime.now(timezone.utc) - timedelta(hours=8)).isoformat(),
-        "files_changed": ["requirements.txt", "requirements-lock.txt"],
-    },
-    {
-        "sha": "m3n4o5p6",
-        "message": "refactor: extract validation logic into separate module",
-        "author": "charlie@example.com",
-        "date": (datetime.now(timezone.utc) - timedelta(hours=12)).isoformat(),
-        "files_changed": [
-            "src/api/validators.py",
-            "src/api/routes.py",
-            "src/models/schemas.py",
-        ],
-    },
-]
+logger = logging.getLogger(__name__)
 
-MOCK_DIFFS = {
-    "a1b2c3d4": """diff --git a/src/services/payment.py b/src/services/payment.py
-index 1234567..abcdefg 100644
---- a/src/services/payment.py
-+++ b/src/services/payment.py
-@@ -45,6 +45,15 @@ class PaymentService:
--    def process_payment(self, amount: float, currency: str):
--        response = self.gateway.charge(amount, currency)
--        return response
-+    @retry(max_attempts=3, backoff=2.0)
-+    def process_payment(self, amount: float, currency: str):
-+        try:
-+            response = self.gateway.charge(amount, currency)
-+            if response.status_code != 200:
-+                raise PaymentError(f"Gateway returned {response.status_code}")
-+            return response
-+        except ConnectionError as e:
-+            logger.warning(f"Payment gateway connection failed: {e}")
-+            raise
-""",
-    "e5f6g7h8": """diff --git a/src/config/database.py b/src/config/database.py
-index 1234567..abcdefg 100644
---- a/src/config/database.py
-+++ b/src/config/database.py
-@@ -10,3 +10,3 @@ DATABASE_CONFIG = {
--    "pool_size": 5,
-+    "pool_size": 20,
--    "max_overflow": 10,
-+    "max_overflow": 40,
-+    "pool_timeout": 30,
-+    "pool_recycle": 1800,
-""",
-    "i9j0k1l2": """diff --git a/requirements.txt b/requirements.txt
---- a/requirements.txt
-+++ b/requirements.txt
-@@ -5,1 +5,1 @@
--numpy==1.24.0
-+numpy==1.26.0
-""",
-}
+GITHUB_TOKEN = os.environ.get("GITHUB_TOKEN", "")
+if not GITHUB_TOKEN:
+    logger.warning("GITHUB_TOKEN not set — GitHub API calls will fail")
 
-MOCK_PRS = [
-    {
-        "number": 142,
-        "title": "Add retry logic to payment service",
-        "author": "alice",
-        "state": "merged",
-        "merged_at": (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat(),
-        "head_sha": "a1b2c3d4",
+http_client = httpx.AsyncClient(
+    base_url="https://api.github.com",
+    headers={
+        "Authorization": f"token {GITHUB_TOKEN}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "enterprise-automation-agent",
     },
-    {
-        "number": 141,
-        "title": "Update database pool settings for production load",
-        "author": "bob",
-        "state": "merged",
-        "merged_at": (datetime.now(timezone.utc) - timedelta(hours=5)).isoformat(),
-        "head_sha": "e5f6g7h8",
-    },
-    {
-        "number": 140,
-        "title": "Bump numpy from 1.24 to 1.26",
-        "author": "dependabot",
-        "state": "merged",
-        "merged_at": (datetime.now(timezone.utc) - timedelta(hours=8)).isoformat(),
-        "head_sha": "i9j0k1l2",
-    },
-]
+    timeout=15.0,
+)
+
+server = Server("github")
 
 
 @server.list_tools()
@@ -152,7 +67,7 @@ async def list_tools() -> list[Tool]:
                 "type": "object",
                 "properties": {
                     "repo": {"type": "string", "description": "Repository name"},
-                    "state": {"type": "string", "description": "PR state filter", "default": "merged"},
+                    "state": {"type": "string", "description": "PR state filter", "default": "closed"},
                 },
                 "required": ["repo"],
             },
@@ -174,31 +89,113 @@ async def list_tools() -> list[Tool]:
 
 @server.call_tool()
 async def call_tool(name: str, arguments: dict) -> list[TextContent]:
-    if name == "get_recent_commits":
-        limit = arguments.get("limit", 10)
-        commits = MOCK_COMMITS[:limit]
-        return [TextContent(type="text", text=json.dumps(commits, indent=2))]
+    try:
+        if name == "get_recent_commits":
+            return await _get_recent_commits(arguments)
+        elif name == "get_commit_diff":
+            return await _get_commit_diff(arguments)
+        elif name == "get_pull_requests":
+            return await _get_pull_requests(arguments)
+        elif name == "search_code":
+            return await _search_code(arguments)
+        return [TextContent(type="text", text=f"Unknown tool: {name}")]
+    except Exception as e:
+        logger.error("Tool %s failed: %s", name, e)
+        return [TextContent(type="text", text=format_error(name, e))]
 
-    elif name == "get_commit_diff":
-        sha = arguments.get("commit_sha", "")
-        diff = MOCK_DIFFS.get(sha, f"No diff found for commit {sha}")
-        return [TextContent(type="text", text=diff)]
 
-    elif name == "get_pull_requests":
-        return [TextContent(type="text", text=json.dumps(MOCK_PRS, indent=2))]
+async def _get_recent_commits(args: dict) -> list[TextContent]:
+    repo = args["repo"]
+    branch = args.get("branch", "main")
+    limit = args.get("limit", 10)
 
-    elif name == "search_code":
-        query = arguments.get("query", "")
-        results = [
-            {
-                "file": "src/services/payment.py",
-                "line": 47,
-                "content": f"# Matches query: {query}",
-            }
-        ]
-        return [TextContent(type="text", text=json.dumps(results, indent=2))]
+    resp = await api_get(http_client, f"/repos/{repo}/commits", params={
+        "sha": branch,
+        "per_page": limit,
+    })
+    raw_commits = resp.json()
 
-    return [TextContent(type="text", text=f"Unknown tool: {name}")]
+    commits = []
+    for c in raw_commits:
+        commits.append({
+            "sha": c["sha"][:8],
+            "message": c["commit"]["message"].split("\n")[0],
+            "author": c["commit"]["author"].get("email", "unknown"),
+            "date": c["commit"]["author"].get("date", ""),
+            "files_changed": [],
+        })
+
+    return [TextContent(type="text", text=json.dumps(commits, indent=2))]
+
+
+async def _get_commit_diff(args: dict) -> list[TextContent]:
+    repo = args["repo"]
+    sha = args["commit_sha"]
+
+    resp = await http_client.get(
+        f"/repos/{repo}/commits/{sha}",
+        headers={"Accept": "application/vnd.github.v3.diff"},
+    )
+    resp.raise_for_status()
+
+    diff_text = resp.text
+    # Truncate very large diffs
+    if len(diff_text) > 10000:
+        diff_text = diff_text[:10000] + "\n... (diff truncated)"
+
+    return [TextContent(type="text", text=diff_text)]
+
+
+async def _get_pull_requests(args: dict) -> list[TextContent]:
+    repo = args["repo"]
+    state = args.get("state", "closed")
+
+    resp = await api_get(http_client, f"/repos/{repo}/pulls", params={
+        "state": state,
+        "per_page": 20,
+        "sort": "updated",
+        "direction": "desc",
+    })
+    raw_prs = resp.json()
+
+    prs = []
+    for pr in raw_prs:
+        prs.append({
+            "number": pr["number"],
+            "title": pr["title"],
+            "author": pr["user"]["login"],
+            "state": "merged" if pr.get("merged_at") else pr["state"],
+            "merged_at": pr.get("merged_at"),
+            "head_sha": pr["head"]["sha"][:8],
+        })
+
+    return [TextContent(type="text", text=json.dumps(prs, indent=2))]
+
+
+async def _search_code(args: dict) -> list[TextContent]:
+    repo = args["repo"]
+    query = args["query"]
+
+    resp = await api_get(
+        http_client,
+        "/search/code",
+        params={"q": f"{query} repo:{repo}"},
+        headers={"Accept": "application/vnd.github.text-match+json"},
+    )
+    data = resp.json()
+
+    results = []
+    for item in data.get("items", [])[:10]:
+        fragment = ""
+        if item.get("text_matches"):
+            fragment = item["text_matches"][0].get("fragment", "")
+        results.append({
+            "file": item["path"],
+            "line": 0,
+            "content": fragment or f"Match in {item['path']}",
+        })
+
+    return [TextContent(type="text", text=json.dumps(results, indent=2))]
 
 
 async def main():
@@ -207,5 +204,4 @@ async def main():
 
 
 if __name__ == "__main__":
-    import asyncio
     asyncio.run(main())

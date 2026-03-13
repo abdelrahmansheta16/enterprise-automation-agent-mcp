@@ -1,16 +1,33 @@
-"""Mock Slack MCP Server - simulates Slack messaging for notifications."""
+"""Slack MCP Server - connects to real Slack Web API."""
 
+import asyncio
 import json
-from datetime import datetime, timezone
+import logging
+import os
 
+import httpx
 from mcp.server import Server
 from mcp.server.stdio import stdio_server
 from mcp.types import TextContent, Tool
 
-server = Server("slack-mock")
+logger = logging.getLogger(__name__)
 
-# In-memory store for sent messages (useful for testing)
-sent_messages: list[dict] = []
+SLACK_BOT_TOKEN = os.environ.get("SLACK_BOT_TOKEN", "")
+SLACK_USER_TOKEN = os.environ.get("SLACK_USER_TOKEN", "")
+
+if not SLACK_BOT_TOKEN:
+    logger.warning("SLACK_BOT_TOKEN not set — Slack API calls will fail")
+
+http_client = httpx.AsyncClient(
+    base_url="https://slack.com/api",
+    headers={
+        "Authorization": f"Bearer {SLACK_BOT_TOKEN}",
+        "Content-Type": "application/json; charset=utf-8",
+    },
+    timeout=10.0,
+)
+
+server = Server("slack")
 
 
 @server.list_tools()
@@ -56,51 +73,105 @@ async def list_tools() -> list[Tool]:
 
 @server.call_tool()
 async def call_tool(name: str, arguments: dict) -> list[TextContent]:
-    if name == "send_message":
-        msg = {
-            "channel": arguments["channel"],
-            "text": arguments["text"],
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-            "message_id": f"msg-{len(sent_messages) + 1}",
-        }
-        sent_messages.append(msg)
-        return [TextContent(
-            type="text",
-            text=json.dumps({"ok": True, "message_id": msg["message_id"], "channel": msg["channel"]}),
-        )]
+    try:
+        if name == "send_message":
+            return await _send_message(arguments)
+        elif name == "create_thread":
+            return await _create_thread(arguments)
+        elif name == "search_messages":
+            return await _search_messages(arguments)
+        return [TextContent(type="text", text=f"Unknown tool: {name}")]
+    except Exception as e:
+        logger.error("Tool %s failed: %s", name, e)
+        return [TextContent(type="text", text=json.dumps({"error": str(e), "tool": name}))]
 
-    elif name == "create_thread":
-        thread = {
-            "channel": arguments["channel"],
-            "text": arguments["text"],
-            "thread_ts": f"thread-{len(sent_messages) + 1}",
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-        }
-        sent_messages.append(thread)
-        return [TextContent(
-            type="text",
-            text=json.dumps({"ok": True, "thread_ts": thread["thread_ts"]}),
-        )]
 
-    elif name == "search_messages":
-        query = arguments.get("query", "").lower()
-        mock_results = [
-            {
-                "channel": "#incidents",
-                "text": f"Previous incident related to '{query}': Database connection pool exhaustion caused cascading failures in payment service.",
-                "author": "oncall-bot",
-                "timestamp": "2024-01-10T15:30:00Z",
-            },
-            {
-                "channel": "#engineering",
-                "text": f"Discussion about '{query}': We should add circuit breakers to prevent retry storms.",
-                "author": "alice",
-                "timestamp": "2024-01-08T10:15:00Z",
-            },
-        ]
-        return [TextContent(type="text", text=json.dumps(mock_results, indent=2))]
+async def _send_message(args: dict) -> list[TextContent]:
+    channel = args["channel"]
+    text = args["text"]
 
-    return [TextContent(type="text", text=f"Unknown tool: {name}")]
+    resp = await http_client.post("chat.postMessage", json={
+        "channel": channel,
+        "text": text,
+    })
+    data = resp.json()
+
+    if not data.get("ok"):
+        return [TextContent(type="text", text=json.dumps({
+            "ok": False,
+            "error": data.get("error", "Unknown Slack error"),
+        }))]
+
+    return [TextContent(type="text", text=json.dumps({
+        "ok": True,
+        "message_id": data.get("ts", ""),
+        "channel": data.get("channel", channel),
+    }))]
+
+
+async def _create_thread(args: dict) -> list[TextContent]:
+    channel = args["channel"]
+    text = args["text"]
+
+    resp = await http_client.post("chat.postMessage", json={
+        "channel": channel,
+        "text": text,
+    })
+    data = resp.json()
+
+    if not data.get("ok"):
+        return [TextContent(type="text", text=json.dumps({
+            "ok": False,
+            "error": data.get("error", "Unknown Slack error"),
+        }))]
+
+    return [TextContent(type="text", text=json.dumps({
+        "ok": True,
+        "thread_ts": data.get("ts", ""),
+    }))]
+
+
+async def _search_messages(args: dict) -> list[TextContent]:
+    query = args["query"]
+
+    # search.messages requires a user token, not a bot token
+    token = SLACK_USER_TOKEN or SLACK_BOT_TOKEN
+    if not token:
+        return [TextContent(type="text", text=json.dumps([]))]
+
+    search_client = httpx.AsyncClient(
+        base_url="https://slack.com/api",
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/x-www-form-urlencoded",
+        },
+        timeout=10.0,
+    )
+
+    try:
+        resp = await search_client.post("search.messages", data={
+            "query": query,
+            "count": 10,
+        })
+        data = resp.json()
+
+        if not data.get("ok"):
+            logger.warning("Slack search failed: %s", data.get("error"))
+            return [TextContent(type="text", text=json.dumps([]))]
+
+        messages = data.get("messages", {}).get("matches", [])
+        results = []
+        for msg in messages[:10]:
+            results.append({
+                "channel": msg.get("channel", {}).get("name", "unknown"),
+                "text": msg.get("text", "")[:500],
+                "author": msg.get("username", msg.get("user", "unknown")),
+                "timestamp": msg.get("ts", ""),
+            })
+
+        return [TextContent(type="text", text=json.dumps(results, indent=2))]
+    finally:
+        await search_client.aclose()
 
 
 async def main():
@@ -109,5 +180,4 @@ async def main():
 
 
 if __name__ == "__main__":
-    import asyncio
     asyncio.run(main())

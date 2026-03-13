@@ -12,7 +12,10 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
-API_BASE = st.sidebar.text_input("API URL", value="http://localhost:8000/api/v1")
+import os
+
+_default_api = os.environ.get("API_BASE_URL", "http://localhost:8000") + "/api/v1"
+API_BASE = st.sidebar.text_input("API URL", value=_default_api)
 
 st.sidebar.title("Automation Agent")
 page = st.sidebar.radio(

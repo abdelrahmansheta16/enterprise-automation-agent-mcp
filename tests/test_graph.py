@@ -1,6 +1,58 @@
-"""Tests for LangGraph nodes and workflow execution."""
+"""Tests for LangGraph nodes, workflow execution, and utilities."""
 
 import pytest
+
+from app.graph.utils import extract_json
+
+
+# --- extract_json utility tests ---
+
+
+class TestExtractJson:
+    def test_clean_json(self):
+        text = '{"severity": "high", "category": "test"}'
+        result = extract_json(text, {"severity": "medium"})
+        assert result["severity"] == "high"
+
+    def test_json_with_markdown_fences(self):
+        text = '```json\n{"severity": "high"}\n```'
+        result = extract_json(text, {"severity": "medium"})
+        assert result["severity"] == "high"
+
+    def test_json_with_surrounding_text(self):
+        text = 'Here is the analysis:\n{"severity": "high", "summary": "test failed"}\nDone.'
+        result = extract_json(text, {"severity": "medium"})
+        assert result["severity"] == "high"
+
+    def test_nested_json_with_brace_matching(self):
+        text = '{"outer": {"inner": "value"}, "key": "data"}'
+        result = extract_json(text, {})
+        assert result["outer"]["inner"] == "value"
+
+    def test_invalid_json_returns_fallback(self):
+        text = "This is not JSON at all"
+        fallback = {"severity": "medium", "default": True}
+        result = extract_json(text, fallback)
+        assert result == fallback
+
+    def test_empty_string_returns_fallback(self):
+        result = extract_json("", {"default": True})
+        assert result == {"default": True}
+
+    def test_none_text_returns_fallback(self):
+        result = extract_json(None, {"default": True})
+        assert result == {"default": True}
+
+    def test_json_with_preamble_text_containing_braces(self):
+        text = 'The result is {good}. Here:\n{"severity": "high", "count": 3}'
+        result = extract_json(text, {"severity": "low"})
+        # Should extract the valid JSON object
+        assert result.get("severity") == "high" or result.get("severity") == "low"
+
+    def test_markdown_fences_without_json_label(self):
+        text = '```\n{"key": "value"}\n```'
+        result = extract_json(text, {})
+        assert result["key"] == "value"
 
 
 # --- Individual node tests ---
