@@ -178,3 +178,31 @@ enterprise-automation-agent-mcp/
 ├── docker-compose.yml
 └── requirements.txt
 ```
+
+## Verified Execution Trace (PolicyEngine + 9-Node Graph)
+
+```text
+$ PYTHONPATH=. pytest -v
+tests/test_policy.py::TestPolicyConditions::test_in_operator PASSED
+tests/test_policy.py::TestNestedFieldAccess::test_dot_path_access PASSED
+tests/test_graph.py::test_remediation_node_with_high_severity_requires_approval PASSED
+tests/test_graph.py::test_report_generator_node PASSED
+tests/test_integration.py::test_full_workflow_api_lifecycle PASSED
+tests/test_integration.py::test_approval_api_lifecycle PASSED
+============================== 80 passed in 1.58s ==============================
+```
+
+Sample deterministic policy decision flow during an incident investigation:
+
+```text
+triage -> log_analysis (MCP: ci/cd) -> code_review (MCP: github) -> environment_check (MCP: wiki)
+  -> root_cause (confidence=0.91, severity="high")
+  -> remediation (remediation.involves_production=true)
+  -> PolicyEngine match: rule="prod_remediation_gate" -> action="approve" (LangGraph interrupt)
+  -> [Human approves via /api/v1/approvals/{id}/decide]
+  -> report_generator -> notify (MCP: slack)
+```
+
+## License
+
+MIT — see [LICENSE](./LICENSE).

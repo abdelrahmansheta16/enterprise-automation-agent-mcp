@@ -3,7 +3,7 @@
 import pytest
 
 from app.policy.engine import PolicyEngine
-from app.policy.schemas import PolicyCondition, PolicyDecision
+from app.policy.schemas import PolicyCondition
 
 
 # --- Unit tests for condition evaluation ---
